@@ -1,0 +1,79 @@
+'use strict';
+const $=id=>document.getElementById(id), calc=AddonsCalculator;
+const money=n=>new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(n)+' ₽';
+const state={objects:4,ap:true,msg:true,mode:'starting',term:12};
+const query=new URLSearchParams(location.search);
+if(query.has('objects')) state.objects=Number(query.get('objects'));
+for(const key of ['ap','msg']) if(query.has(key)) state[key]=query.get(key)==='1';
+if(['starting','full'].includes(query.get('mode')))state.mode=query.get('mode');
+if(Object.hasOwn(calc.terms,query.get('term')))state.term=Number(query.get('term'));
+function readStored(key){try{return localStorage.getItem(key)||''}catch{return ''}}
+function store(key,value){try{localStorage.setItem(key,value)}catch{}}
+$('manager').value=readStored('rc-addons-manager');$('contact').value=readStored('rc-addons-contact');
+$('objects').value=state.objects;$('ap').checked=state.ap;$('msg').checked=state.msg;
+const tierMinimums=[0,5,8,12,16,21,31,50,90,150];
+calc.tiers.forEach((tier,index)=>{
+  const button=document.createElement('button');button.type='button';button.textContent=tier.label;
+  button.title=tier.label+' объектов';button.addEventListener('click',()=>{state.objects=tierMinimums[index];$('objects').value=state.objects;render()});$('tiers').append(button);
+  const row=document.createElement('tr');for(const value of [tier.label,tier.ap,tier.msg]){const td=document.createElement('td');td.textContent=value;row.append(td)}$('ratesTable').append(row);
+});
+function proposal(r){
+  const names=[state.ap?'Автопилот':'',state.msg?'Автосообщения':''].filter(Boolean);
+  const lines=['Коммерческое предложение RealtyCalendar','',`Продукты: ${names.join(' + ')}`,`Количество объектов: ${state.objects}`,''];
+  if(state.mode==='full')lines.push(`Оплата за ${state.term} мес (${r.days} дней):`);else lines.push('Стартовый платёж:');
+  if(state.ap)lines.push(`• Автопилот: ${money(r.apPrice)}`);
+  if(state.msg)lines.push(`• Автосообщения: ${money(r.msgPrice-r.discount)}${r.bundle?' (со скидкой 30% за пакет)':''}`);
+  if(r.bundle)lines.push(`Экономия за пакет: ${money(r.discount)}`);
+  lines.push('',`Итого к оплате: ${money(r.total)}`);
+  lines.push(`Списание с баланса: ${money(r.daily)}/день (≈ ${money(r.monthly)}/мес).`);
+  if(state.mode==='starting')lines.push('Стартовый платёж не является оплатой за весь период. Ежедневные списания оплачиваются с баланса отдельно.');
+  else lines.push('Сумма за период рассчитана по ежедневным ставкам; стартовый платёж сверху не добавляется.');
+  lines.push('Основной тариф RealtyCalendar в эту сумму не входит.');
+  if(state.objects>70&&state.msg)lines.push('Ставка Автосообщений для 71+ объектов требует подтверждения менеджером.');
+  const until=new Date();until.setDate(until.getDate()+Number($('validity').value));
+  lines.push('',`Предложение действительно до ${new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'long'}).format(until)} включительно.`);
+  if($('offer').checked)lines.push('Оферта: https://realtycalendar.ru/legal/agreement.pdf');
+  for(const id of ['manager','contact'])if($(id).value.trim())lines.push($(id).value.trim());
+  return lines.join('\n');
+}
+let currentProposal='';
+function render(){
+  $('status').textContent='';
+  const invalid=(!$('objects').validity.valid||$('objects').value===''||!$('validity').validity.valid||$('validity').value==='');
+  let r;try{if(invalid)throw Error('Проверьте количество объектов и срок действия предложения.');r=calc.calculate(state)}catch(e){$('error').textContent=e.message;$('error').hidden=false;$('resultContent').hidden=true;disableProposal();return}
+  $('error').hidden=true;$('resultContent').hidden=false;
+  [...$('tiers').children].forEach((button,index)=>button.setAttribute('aria-pressed',String(calc.tiers[index]===r.tier)));
+  $('objectHint').textContent=state.objects>70&&state.msg?'Условия Автосообщений для 71+ объектов уточните у менеджера.':'Стоимость за все объекты в аккаунте.';
+  $('apRate').textContent=money(r.tier.ap)+' / день';
+  $('msgRate').textContent=money(r.tier.msg*(r.bundle?.7:1))+' / день'+(r.bundle?' · вместо '+money(r.tier.msg):'');
+  $('bundleBadge').hidden=!r.bundle;
+  document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===state.mode)));
+  document.querySelectorAll('[data-term]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.term)===state.term)));
+  $('termSection').hidden=state.mode!=='full';
+  $('billingHint').textContent=state.mode==='starting'?'По 5 000 ₽ за продукт. При совместном подключении Автосообщения — 3 500 ₽. Это стартовый платёж, а не оплата за весь срок.':'Ежедневная стоимость выбранных продуктов × число дней в периоде. Стартовый платёж сверху не добавляется.';
+  $('daysHint').textContent=`${state.term} месяцев = ${r.days} дней, как в исходном калькуляторе.`;
+  $('resultObjects').textContent=state.objects+' объектов';
+  $('resultMode').textContent=state.mode==='starting'?'Первое подключение':`${state.term} месяцев · ${r.days} дней`;
+  $('lineItems').replaceChildren();
+  function line(label,value,discount=false){const row=document.createElement('div');row.className='line'+(discount?' discount':'');const name=document.createElement('span');name.textContent=label;const amount=document.createElement('strong');amount.textContent=value;row.append(name,amount);$('lineItems').append(row)}
+  if(state.ap)line('Автопилот',money(r.apPrice));if(state.msg)line('Автосообщения',money(r.msgPrice));if(r.bundle)line('Скидка на Автосообщения · 30%','−'+money(r.discount),true);
+  $('totalLabel').textContent=state.mode==='starting'?'Стартовый платёж':'Итого за период';$('total').textContent=money(r.total);
+  $('totalNote').textContent=state.mode==='starting'?'Ежедневные списания оплачиваются отдельно.':`За ${r.days} дней работы выбранных продуктов.`;
+  $('daily').textContent=money(r.daily)+' / день';$('monthly').textContent='≈ '+money(r.monthly)+' / мес';
+  $('resultHint').textContent=state.ap||state.msg?'Без стоимости основного тарифа RealtyCalendar.':'Выберите хотя бы один продукт, чтобы подготовить предложение.';
+  if(!state.ap&&!state.msg){disableProposal();return}
+  currentProposal=proposal(r);$('proposal').value=currentProposal;$('printText').textContent=currentProposal;
+  for(const id of ['copy','print','share'])$(id).disabled=false;
+}
+function disableProposal(){currentProposal='';$('proposal').value='Выберите продукт и проверьте параметры расчёта.';$('printText').textContent='';for(const id of ['copy','print','share'])$(id).disabled=true}
+$('objects').addEventListener('input',()=>{state.objects=Number($('objects').value);render()});
+for(const key of ['ap','msg'])$(key).addEventListener('change',()=>{state[key]=$(key).checked;render()});
+$('both').addEventListener('click',()=>{state.ap=state.msg=true;$('ap').checked=$('msg').checked=true;render()});
+document.querySelectorAll('[data-mode]').forEach(b=>b.addEventListener('click',()=>{state.mode=b.dataset.mode;render()}));
+document.querySelectorAll('[data-term]').forEach(b=>b.addEventListener('click',()=>{state.term=Number(b.dataset.term);render()}));
+for(const id of ['manager','contact','validity','offer'])$(id).addEventListener('input',()=>{if(['manager','contact'].includes(id))store('rc-addons-'+id,$(id).value);render()});
+async function copyText(text,message){try{await navigator.clipboard.writeText(text);$('status').textContent=message}catch{$('status').textContent='Автокопирование недоступно. Выделите текст КП и скопируйте вручную.';$('proposal').focus();$('proposal').select()}}
+$('copy').addEventListener('click',()=>copyText(currentProposal,'Коммерческое предложение скопировано.'));
+$('print').addEventListener('click',()=>window.print());
+$('share').addEventListener('click',()=>{const url=new URL(location.href);url.search='';for(const [key,value]of Object.entries(state))url.searchParams.set(key,typeof value==='boolean'?(value?'1':'0'):value);copyText(url.href,'Ссылка на расчёт скопирована.')});
+render();
